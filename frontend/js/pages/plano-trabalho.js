@@ -1658,7 +1658,7 @@ const PlanoTrabalhoPage = (() => {
   // Itens do plano ativo e regras de item do projeto em revisão. Carregados
   // ao abrir a revisão; sem plano, ou sem a mig. 053 no banco, a revisão
   // segue funcionando só pela letra.
-  let revisaoItens = { projeto: null, itens: {}, unico: {}, regras: [] };
+  let revisaoItens = { projeto: null, itens: {}, unico: {}, regras: [], divididas: new Set() };
 
   // Mesma normalização de public.norm_item (053): sem acento, caixa,
   // pontuação nem aspas. É assim que a regra casa com o plano.
@@ -1668,16 +1668,27 @@ const PlanoTrabalhoPage = (() => {
     return n || null;
   }
 
+  // Tarifa bancária da FUNAPE e o estorno dela (as de conta_e_tarifa, mig. 077).
+  const CONTAS_TARIFA = ['7.1.3.05.01.00054', '7.1.1.08.20.99553'];
+
   async function carregarItensRevisao(projectId) {
-    revisaoItens = { projeto: projectId, itens: {}, unico: {}, regras: [] };
+    revisaoItens = { projeto: projectId, itens: {}, unico: {}, regras: [], divididas: new Set() };
     if (!projectId) return;
-    const [planoRes, regrasRes] = await Promise.all([
+    const [planoRes, regrasRes, divisaoRes, centroRes] = await Promise.all([
       supabaseClient.from('plano_rubricas')
         .select('rubrica_code, descricao_livre, planos_trabalho!inner(project_id, ativo)')
         .eq('planos_trabalho.project_id', projectId).eq('planos_trabalho.ativo', true),
       supabaseClient.from('conta_item_map')
         .select('conta_prefix, rubrica_code, item_descricao').eq('project_id', projectId),
+      // Contas já divididas entre itens (mig. 077): o banco resolve na leitura.
+      supabaseClient.from('conta_item_divisao').select('conta_codigo').eq('project_id', projectId),
+      // Conta com rubrica própria neste centro (mig. 077).
+      supabaseClient.from('conta_rubrica_projeto').select('conta_codigo, rubrica_code').eq('project_id', projectId),
     ]);
+    if (!centroRes.error) {
+      revisaoItens.letras = Object.fromEntries((centroRes.data || []).map(c => [c.conta_codigo, c.rubrica_code]));
+    }
+    if (!divisaoRes.error) revisaoItens.divididas = new Set((divisaoRes.data || []).map(d => d.conta_codigo));
     if (!planoRes.error) {
       const vistos = {}; const semDescricao = {};
       (planoRes.data || []).forEach(r => {
@@ -1797,12 +1808,17 @@ const PlanoTrabalhoPage = (() => {
         // A letra vem do mapa global; a regra de item do projeto (mig. 053)
         // pode trocá-la — é decisão humana daquele projeto.
         const r = incompleta ? { rubrica: '', item: null, origem: null }
-                             : resolverItem(l.conta_codigo, resolveRubricaForConta(l.conta_codigo) || '');
+                             : resolverItem(l.conta_codigo, revisaoItens.letras?.[l.conta_codigo] || resolveRubricaForConta(l.conta_codigo) || '');
         const auto = valorRubricaItem(r.rubrica, r.item);
+        // Gasto numa rubrica com vários itens e sem item vira pergunta (mig. 077).
+        // Tarifa bancária e conta já dividida ficam de fora: têm destino próprio.
+        const semItem = !incompleta && !!r.rubrica && !r.item && (revisaoItens.itens[r.rubrica] || []).length > 1
+          && Number(l.saldo_atual || 0) !== 0
+          && !CONTAS_TARIFA.includes(l.conta_codigo) && !revisaoItens.divididas.has(l.conta_codigo);
         let grupo = 'ok';
-        if (incompleta) grupo = 'pergunta';
+        if (incompleta || semItem) grupo = 'pergunta';
         else if (!r.rubrica) grupo = receita ? 'fora' : 'pergunta';
-        return { l, idx, incompleta, sugestao, auto, grupo, letra: r.rubrica, item: r.item };
+        return { l, idx, incompleta, semItem, sugestao, auto, grupo, letra: r.rubrica, item: r.item };
       });
 
     const dicaDe = (it) => {
@@ -1818,6 +1834,7 @@ const PlanoTrabalhoPage = (() => {
         if (c.rubrica) return `Conta nova. Pelo início do código seria <strong>${escapeAttr(nomeRubrica(c.rubrica))}</strong>.`;
         return 'Conta nova, sem regra no mapa.';
       }
+      if (it.semItem) return `<strong>${escapeAttr(nomeRubrica(it.letra))}</strong>, sem subrubrica. Escolha o item do plano e marque "salvar regra" para os próximos balancetes.`;
       return 'Despesa sem regra no mapa. Classifique e marque "salvar regra" para as próximas, ou deixe sem rubrica.';
     };
 
@@ -1848,7 +1865,7 @@ const PlanoTrabalhoPage = (() => {
     const cartoesHTML = perguntas.map(it => {
       const selecionada = it.incompleta && it.sugestao
         ? valorRubricaItem(it.sugestao.rubrica, it.sugestao.item)
-        : '';
+        : (it.semItem ? it.auto : '');
       const salvar = it.incompleta
         ? '<label title="Código incompleto: uma regra feita com ele capturaria outras contas." style="opacity:0.4;"><input type="checkbox" data-bal-save-mapping disabled> salvar regra</label>'
         : '<label><input type="checkbox" data-bal-save-mapping> salvar regra</label>';
@@ -1894,9 +1911,11 @@ const PlanoTrabalhoPage = (() => {
       </tr>`).join('');
 
     const obrigatorias = perguntas.filter(it => it.incompleta).length;
-    const opcionais = perguntas.length - obrigatorias;
+    const semSubrubrica = perguntas.filter(it => it.semItem);
+    const opcionais = perguntas.length - obrigatorias - semSubrubrica.length;
     const subtitulo = [
       obrigatorias > 0 ? `${obrigatorias} obrigatória(s): conta nova, a rubrica precisa da sua confirmação.` : '',
+      semSubrubrica.length > 0 ? `${semSubrubrica.length} sem subrubrica, ${formatBRL(semSubrubrica.reduce((a, it) => a + Number(it.l.saldo_atual || 0), 0))} ao todo.` : '',
       opcionais > 0 ? `${opcionais} opcional(is): despesa sem regra no mapa.` : '',
     ].filter(Boolean).join(' ');
     const lancamentosHTML = `
@@ -2018,6 +2037,8 @@ const PlanoTrabalhoPage = (() => {
       const save = tr.querySelector('[data-bal-save-mapping]');
       const valor = sel?.value || '';
       if (!(save && !save.disabled && save.checked && valor && conta)) return;
+      // "item a definir" não é regra nova: a letra já vem do mapa.
+      if (valor === tr.getAttribute('data-bal-auto')) return;
       const [rubrica, item] = valor.split('::');
       if (item) {
         new_item_mappings.push({ conta_prefix: conta, rubrica_code: rubrica, item_descricao: item });

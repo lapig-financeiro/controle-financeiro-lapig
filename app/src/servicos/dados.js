@@ -460,8 +460,9 @@ export async function saldoLivre(projectId) {
 
 export async function execucaoRubricas(projectId) {
   const exemplo = await carregarExemplo();
-  // O catálogo sintético usa os totais da rubrica para os itens únicos.
-  if (exemplo) return { dados: null, erro: exemplo.erro || null };
+  if (exemplo) return exemplo.erro
+    ? { dados: null, erro: exemplo.erro }
+    : exemplo.modulo.execucaoRubricas(projectId);
 
   return chamarRpc(
     'get_previsto_vs_realizado',

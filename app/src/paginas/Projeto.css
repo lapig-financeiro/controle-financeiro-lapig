@@ -59,6 +59,25 @@
   white-space: nowrap;
 }
 
+.projeto__ajuda-livre summary {
+  cursor: help;
+  list-style: none;
+}
+
+.projeto__ajuda-livre summary::-webkit-details-marker {
+  display: none;
+}
+
+.projeto__ajuda-livre summary .valor {
+  border-bottom: 1px dotted var(--cor-borda-forte);
+}
+
+.projeto__ajuda-livre div {
+  white-space: normal;
+  color: var(--cor-texto-2);
+  font-size: var(--fs-1);
+}
+
 @media (max-width: 640px) {
   .projeto__tabela-subrubricas .tabela__td:first-child {
     text-align: left;

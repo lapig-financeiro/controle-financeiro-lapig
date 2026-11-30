@@ -37,6 +37,7 @@
 ## Onde está
 | Item | Situação |
 |---|---|
+| Todo gasto numa subrubrica (077) | **Publicada em 30/11/2026, migração não aplicada.** A tela mostra o livre por item sem esconder tudo por causa da tarifa bancária (o caso do 30.110), com a tarifa em nota e o item estourado visível quando a divisão é completa. A revisão do balancete pergunta a subrubrica das contas sem item. A 077 espera ensaio no cofre e ok do Victor. Detalhes em `relatorios/SUBRUBRICAS-TODOS-OS-CENTROS.md`. |
 | Subrubricas do plano | **No ar desde 27/11.** Em Dinheiro, a linha expande os itens com previsão positiva e “Ver origem dos valores” abre o painel com o resumo e os atalhos. O acordeão consulta os vínculos da migração 053 para mostrar o realizado por item e indica quando há lançamentos sem item atribuído. Desde a revisão de 27/11, o livre por item só aparece quando os itens exibidos somam o livre da rubrica. [Relatório](relatorios/subrubricas-plano.md) |
 | Revisão da v2 | **Aplicada em produção em 26/11/2026.** A Análise usa um centro visível nas sugestões, o guia acompanha a navegação e Bolsistas exige permissão por conta. A 076 (commit `986e02a`) passou no ensaio `45911591317` e na aplicação `45913752116` com “Tudo bate”. A API confirmou a concessão exclusiva à conta indicada, as bolsas do escopo para a Análise e a recusa sem login. Interface publicada na mesma janela. [Relatório](relatorios/revisao-v2.md) |
 | Plano, estética, tarefas F0-A/F0-B | escritos e revisados por dois DeepSeek (correções em README §7b) |

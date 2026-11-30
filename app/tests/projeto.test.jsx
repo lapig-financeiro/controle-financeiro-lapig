@@ -441,8 +441,9 @@ describe('página do Projeto', () => {
     expect(subrubricas.textContent).toContain('Subrubricas do plano');
     expect(subrubricas.textContent).toContain('Apoio de campo');
     expect(subrubricas.textContent).toContain('50.000,00');
-    expect(subrubricas.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(subrubricas.querySelectorAll('tbody tr')).toHaveLength(2);
     expect(subrubricas.querySelector('td[data-rotulo="Realizado (R$)"]').textContent).toBe('—');
+    expect(subrubricas.textContent).toContain('Livre sem divisão por item');
     expect(document.querySelector('.painel-lateral')).toBeNull();
 
     subrubricas.querySelector('button').click();
@@ -462,12 +463,18 @@ describe('página do Projeto', () => {
   });
 
   it.each([
-    { semItem: 0, oculto: 0, divergencia: 0 },
-    { semItem: 25, oculto: 0, divergencia: 0 },
-    { semItem: 0, oculto: 30, divergencia: 0 },
-    { semItem: 0, oculto: 0, divergencia: 10 },
-    { semItem: 0, oculto: 0, divergencia: 0, mascarado: true },
-  ])('concilia o realizado por item ($semItem sem vínculo, $oculto fora da lista, $divergencia de diferença, máscara $mascarado)', async ({ semItem, oculto, divergencia, mascarado }) => {
+    { nome: 'fechamento direto', livres: ['25,00', '60,00'] },
+    { nome: 'sem vínculo', semItem: 25, gastoPecas: 0, livres: ['25,00', '—', '55,00'] },
+    { nome: 'd7b4975 com despesa fora da lista', oculto: 20, livres: ['25,00', '—', '40,00'], supera: true },
+    { nome: 'd7b4975 acima do limite', oculto: 30, livres: ['25,00', '—', '30,00'], supera: true },
+    { nome: 'contas divergentes', divergencia: 10, livres: ['—', '—', '75,00'] },
+    { nome: 'rótulo mascarado', mascarado: true, livres: ['—', '60,00', '25,00'] },
+    { nome: 'balancetes diferentes', outroBalancete: true, livres: ['—', '—', '85,00'] },
+    { nome: 'falha na consulta', erroExecucao: true, livres: ['—', '—', '85,00'] },
+  ])('concilia o livre com $nome', async ({
+    semItem = 0, oculto = 0, divergencia = 0, gastoPecas = 20, mascarado,
+    outroBalancete, erroExecucao, livres, supera,
+  }) => {
     configurarPadrao();
     const saldo = (await saldoLivreMock()).dados;
     const [pessoal] = (await explicarLivreMock()).dados.partes;
@@ -477,43 +484,59 @@ describe('página do Projeto', () => {
       ref: { alvo_tabela: 'plano_rubricas', alvo_id: id, campo: 'valor_previsto' },
     });
     const rotuloGrafico = mascarado ? 'Material gráfico ***.***.***-**' : 'Material gráfico';
-    previsto.partes = [folha('1', rotuloGrafico, 100), folha('2', 'Peças', 80), folha('3', 'Item sem previsão', 0)];
+    // A árvore da 070 omite previsão zerada. A 053 ainda pode devolver o item com gasto.
+    previsto.partes = [folha('1', rotuloGrafico, 100), folha('2', 'Peças', 80)];
     saldo.balancete_id = 'bal-1';
-    const realizado = 125 + semItem + oculto + divergencia;
-    saldo.rubricas = [{ grupo_code: 'a', rubrica_code: 'a', previsto: 180, realizado, compromissos: 0, saldo_livre: 180 - realizado }];
+    const realizado = 75 + gastoPecas + semItem + oculto + divergencia;
+    const total = { previsto: 180, realizado, compromissos: 0, saldo_livre: 180 - realizado };
+    Object.assign(saldo.grupos[0], total);
+    saldo.rubricas = [{ grupo_code: 'a', rubrica_code: 'a', ...total }];
     execucaoRubricasMock.mockResolvedValue({ dados: {
-      balancete_id: 'bal-1',
+      balancete_id: outroBalancete ? 'bal-2' : 'bal-1',
       rubricas: [{
         rubrica_code: 'a', previsto: 180, realizado,
         previsto_sem_descricao: 0, realizado_sem_item: semItem,
         detalhes: [
-          { descricao: 'MATERIAL GRAFICO', previsto: 100, realizado: 125, saldo: -25 },
-          { descricao: 'Peças', previsto: 80, realizado: 0, saldo: 80 },
+          { descricao: 'MATERIAL GRAFICO', previsto: 100, realizado: 75, saldo: 25 },
+          { descricao: 'Peças', previsto: 80, realizado: gastoPecas, saldo: 80 - gastoPecas },
           { descricao: 'Item sem previsão', previsto: 0, realizado: oculto, saldo: -oculto },
         ],
         contas: [
-          { item: 'Material gráfico', realizado: 125 },
+          { item: 'Material gráfico', realizado: 75 },
+          { item: 'Peças', realizado: gastoPecas },
           { item: 'Item sem previsão', realizado: oculto },
           ...(semItem ? [{ item: 'Item de um plano anterior', realizado: semItem }] : []),
         ],
       }],
     }, erro: null });
+    if (erroExecucao) {
+      execucaoRubricasMock.mockResolvedValue({ dados: null, erro: 'Falha no realizado por item.' });
+    }
 
     render(<Projeto projectId="p-1" resumoCentro={{ id: 'p-1', livre: 84300 }} />, document.body);
     await tick();
     document.querySelector('.projeto__tabela-rubricas .tabela__gatilho').click();
     await tick();
     const secao = document.querySelector('.projeto__acordeao-rubrica');
-    const [grafico, pecas] = secao.querySelectorAll('tbody tr');
-    expect(grafico.querySelector('td[data-rotulo="Realizado (R$)"]').textContent).toBe(divergencia || mascarado ? '—' : '125,00');
-    // Livre por item só quando os itens exibidos somam o livre da rubrica:
-    // a linha oculta com realizado deixaria a soma da tela maior que a do grupo.
-    const livreFecha = !(semItem || oculto || divergencia || mascarado);
-    expect(grafico.querySelector('td[data-rotulo="Livre (R$)"]').textContent).toBe(livreFecha ? '−25,00' : '—');
-    expect(pecas.querySelector('td[data-rotulo="Livre (R$)"]').textContent).toBe(livreFecha ? '80,00' : '—');
-    expect(pecas.querySelector('td[data-rotulo="Realizado (R$)"]').textContent).toBe(semItem || divergencia ? '—' : '0,00');
+    const falhou = divergencia || outroBalancete || erroExecucao;
+    const [grafico, pecas, restante] = secao.querySelectorAll('tbody tr');
+    expect(grafico.querySelector('td[data-rotulo="Realizado (R$)"]').textContent).toBe(falhou || mascarado ? '—' : '75,00');
+    expect(pecas.querySelector('td[data-rotulo="Realizado (R$)"]').textContent).toBe(semItem || falhou ? '—' : '20,00');
+    expect([...secao.querySelectorAll('td[data-rotulo="Livre (R$)"] .valor')].map((celula) => celula.textContent))
+      .toEqual(livres);
+    if (restante) expect(restante.cells[0].textContent).toBe('Livre sem divisão por item');
+    if (supera) {
+      const resumo = pecas.querySelector('summary');
+      expect(resumo.title).toContain('supera o saldo');
+      resumo.click();
+      expect(resumo.parentElement.open).toBe(true);
+    }
     expect(secao.textContent).not.toContain('Item sem previsão');
     expect(secao.textContent.includes('Realizado sem item atribuído')).toBe(Boolean(semItem));
+    if (semItem) {
+      expect(secao.querySelector('.projeto__nota-discreta').textContent).toContain('pode mudar após a classificação');
+      expect(pecas.querySelector('summary').title).toContain('lançamentos sem item');
+    }
     expect(secao.textContent.includes('Realizado vinculado fora das linhas acima')).toBe(Boolean(oculto || mascarado));
     expect(secao.textContent.includes('não fechou com os totais')).toBe(Boolean(divergencia));
   });

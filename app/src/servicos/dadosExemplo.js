@@ -334,6 +334,7 @@ const SALDOS_EXEMPLO = {
     balancete_defasagem_meses: 1,
     compromissos_inicio: '2026-11-01',
     compromissos_fim: '2027-09-30',
+    balancete_id: '00000000-0000-4000-8000-000000090102',
     saldo_disponivel_caixa: 184250.4,
     rendimento_liquido: 11240.15,
     compromissos_bolsas: 193400,
@@ -1550,6 +1551,29 @@ export async function saldoLivre(projectId) {
   return { dados: structuredClone(dado), erro: null };
 }
 
+export async function execucaoRubricas(projectId) {
+  if (projectId !== IDS.cerrado) return { dados: null, erro: null };
+  return {
+    dados: {
+      balancete_id: SALDOS_EXEMPLO[projectId].balancete_id,
+      rubricas: [{
+        rubrica_code: 'b.pj', previsto: 120000, realizado: 105900,
+        previsto_sem_descricao: 0, realizado_sem_item: 1549.25,
+        detalhes: [
+          { descricao: 'Inscrições em eventos', previsto: 70000, realizado: 64350.75, saldo: 5649.25 },
+          { descricao: 'Consultoria técnica', previsto: 50000, realizado: 40000, saldo: 10000 },
+        ],
+        contas: [
+          { item: 'Inscrições em eventos', realizado: 64350.75 },
+          { item: 'Consultoria técnica', realizado: 40000 },
+          { conta_codigo: '7.1.3.05.01.00054', item: null, realizado: 1549.25 },
+        ],
+      }],
+    },
+    erro: null,
+  };
+}
+
 export async function repasses(projectId) {
   const dado = REPASSES_EXEMPLO[projectId];
   if (!dado) {
@@ -2398,11 +2422,18 @@ export const ARVORES_EXEMPLO = {
             sinal: 1,
             partes: [
               noFolha({
-                rotulo: 'Serviços técnicos especializados',
-                valor: 120000,
+                rotulo: 'Inscrições em eventos',
+                valor: 70000,
                 tipo: 'legado',
                 chave: 'linha:pr-901-b1',
-                ref: null,
+                ref: { alvo_tabela: 'plano_rubricas', alvo_id: 'pr-901-b1', campo: 'valor_previsto' },
+              }),
+              noFolha({
+                rotulo: 'Consultoria técnica',
+                valor: 50000,
+                tipo: 'legado',
+                chave: 'linha:pr-901-b2',
+                ref: { alvo_tabela: 'plano_rubricas', alvo_id: 'pr-901-b2', campo: 'valor_previsto' },
               }),
             ],
           }),

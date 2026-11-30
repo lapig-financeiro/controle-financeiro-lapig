@@ -37,7 +37,7 @@ import {
   usarVigenciaDoContrato,
 } from '../servicos/dados.js';
 import { projetarBolsas } from '../servicos/projecao.js';
-import { chaveItemPlano, execucaoConferida, execucaoDoItem, indexarExecucaoRubricas } from '../servicos/subrubricas.js';
+import { conciliarLivreSubrubricas, execucaoConferida, indexarExecucaoRubricas, LIMITE_TARIFA_DISCRETA, subrubricasDoPlano } from '../servicos/subrubricas.js';
 import {
   dataCompacta,
   dataCompleta,
@@ -177,67 +177,6 @@ function numeroFinito(valor) {
   return Number.isFinite(n) ? n : null;
 }
 
-// O livre por item só aparece quando os itens exibidos somam, ao centavo, o
-// livre que get_saldo_livre devolve para a rubrica. Uma linha oculta (previsto
-// zero ou negativo, ou a linha genérica com o nome do grupo) ou um item sem
-// número deixaria a soma da tela diferente do livre do grupo.
-function omitirLivreQueNaoFecha(itensDaRubrica, rubrica) {
-  if (!itensDaRubrica.length) return;
-  const livreRubrica = numeroFinito(rubrica?.saldo_livre);
-  let soma = 0;
-  for (const item of itensDaRubrica) {
-    const livre = numeroFinito(item.saldo_livre);
-    if (livre === null) { soma = null; break; }
-    soma += Math.round(livre * 100);
-  }
-  if (livreRubrica === null || soma !== Math.round(livreRubrica * 100)) {
-    for (const item of itensDaRubrica) item.saldo_livre = null;
-  }
-}
-
-function subrubricasDoPlano(noGrupo, grupo, rubricas, execucao) {
-  const rubricasDoGrupo = new Map(rubricas
-    .filter((r) => r.grupo_code === grupo.grupo_code)
-    .map((r) => [`rubrica:${r.rubrica_code}:previsto`, r]));
-  const itens = [];
-  for (const no of noGrupo?.partes ?? []) {
-    if (!no.chave?.startsWith('rubrica:') || !no.chave.endsWith(':previsto')) continue;
-    const rubrica = rubricasDoGrupo.get(no.chave);
-    const detalhe = execucao.get(rubrica?.rubrica_code);
-    const linhas = (no.partes ?? []).filter((linha) =>
-      linha.ref?.alvo_tabela === 'plano_rubricas' && linha.ref.campo === 'valor_previsto'
-    );
-    if (linhas.length) rubricasDoGrupo.delete(no.chave);
-    const ocorrencias = new Map();
-    for (const linha of linhas) {
-      const chave = chaveItemPlano(linha.rotulo);
-      ocorrencias.set(chave, (ocorrencias.get(chave) ?? 0) + 1);
-    }
-    const inicio = itens.length;
-    for (const linha of linhas) {
-      const previsto = numeroFinito(linha.valor);
-      if (!(previsto > 0)) continue;
-      if (no.chave === `rubrica:${grupo.grupo_code}:previsto` && linha.rotulo.trim() === grupo.grupo_name.trim()) continue;
-      const linhaCobreSubrubrica = rubrica?.rubrica_code !== grupo.grupo_code &&
-        linhas.length === 1 && previsto === numeroFinito(rubrica?.previsto) &&
-        linha.rotulo.trim() === rubrica.rubrica_name;
-      const numeros = detalhe?.itens.size
-        ? execucaoDoItem(detalhe, rubrica, linha, ocorrencias.get(chaveItemPlano(linha.rotulo)) === 1, linhas.length === 1)
-        : linhaCobreSubrubrica && (!detalhe || execucaoConferida(detalhe, rubrica)) ? rubrica : null;
-      itens.push({ ...numeros, id: linha.ref.alvo_id, rotulo: linha.rotulo, previsto, codigo: rubrica?.rubrica_code });
-    }
-    omitirLivreQueNaoFecha(itens.slice(inicio), rubrica);
-  }
-  for (const rubrica of rubricasDoGrupo.values()) {
-    if (rubrica.rubrica_code !== grupo.grupo_code && numeroFinito(rubrica.previsto) > 0) {
-      const detalhe = execucao.get(rubrica.rubrica_code);
-      const numeros = !detalhe || (!detalhe.itens.size && execucaoConferida(detalhe, rubrica)) ? rubrica : null;
-      itens.push({ ...numeros, previsto: rubrica.previsto, id: rubrica.rubrica_code, rotulo: rubrica.rubrica_name });
-    }
-  }
-  return itens;
-}
-
 const METRICAS_RUBRICA = [
   { chave: 'previsto', rotulo: 'Previsto', origem: 'Valor previsto no plano ativo' },
   { chave: 'realizado', rotulo: 'Realizado', origem: 'Valor registrado no balancete' },
@@ -256,7 +195,7 @@ function valorRubrica(item, metrica, hasBalancete, centavos = false, semPrefixo 
       alinhadoDireita={semPrefixo}
       problema={chave === 'saldo_livre' && valor < 0}
       className={valor > 0 ? `projeto__valor-${chave}` : ''}
-      motivoSemDado={hasBalancete ? 'sem dado' : 'sem balancete'}
+      motivoSemDado={(chave === 'saldo_livre' && item.motivoLivre) || (hasBalancete ? 'sem dado' : 'sem balancete')}
       semOrigem={origem}
     />
   );
@@ -1883,22 +1822,47 @@ export function Projeto({
       chave: metrica.chave,
       titulo: `${metrica.rotulo} (R$)`,
       alinhamento: 'direita',
-      render: (item) => valorRubrica(item, metrica, hasBalancete, true),
+      render: (item) => metrica.chave === 'saldo_livre' && item.motivoLivre ? (
+        <details class="projeto__ajuda-livre">
+          <summary title={item.motivoLivre} aria-label="Por que o livre está indisponível?">
+            {valorRubrica(item, metrica, hasBalancete, true)}
+          </summary>
+          <div>{item.motivoLivre}</div>
+        </details>
+      ) : valorRubrica(item, metrica, hasBalancete, true),
     })),
   ];
 
   const renderDetalheRubrica = (grupo) => {
-    const balanceteDiverge = execucaoSt.dados && saldoSt.dados &&
-      execucaoSt.dados.balanceteId !== saldoSt.dados.balancete_id;
+    const balanceteDiverge = execucaoSt.dados && saldoSt.dados && hasBalancete &&
+      (!execucaoSt.dados.balanceteId || execucaoSt.dados.balanceteId !== saldoSt.dados.balancete_id);
     const execucao = (balanceteDiverge ? null : execucaoSt.dados?.rubricas) ?? new Map();
     const itens = subrubricasDoPlano(noDeOrigemDoGrupo(grupo), grupo, rubricas, execucao);
+    // Código inteiro usa o saldo oficial, que já inclui a tarifa dele.
+    const tarifas = new Map(rubricas
+      .filter((r) => r.grupo_code === grupo.grupo_code && execucaoConferida(execucao.get(r.rubrica_code), r))
+      .map((r) => [r.rubrica_code, execucao.get(r.rubrica_code).tarifaCentavos]));
+    const tarifaGrupo = [...tarifas.values()].reduce((soma, valor) => soma + valor, 0) / 100;
+    const previstoCentro = rubricas.reduce((soma, r) => soma + (numeroFinito(r.previsto) ?? 0), 0);
+    const tarifaDestacada = Math.abs(tarifaGrupo) > previstoCentro * LIMITE_TARIFA_DISCRETA;
+    const linhas = conciliarLivreSubrubricas(itens, grupo.saldo_livre, {
+      temBalancete: hasBalancete,
+      falhaExecucao: Boolean(balanceteDiverge || execucaoSt.erro),
+      tarifas: new Map([...tarifas].filter(([codigo]) =>
+        itens.some((item) => item.codigo === codigo && !item.codigoInteiro))),
+      tarifaDestacada,
+    });
+    const temItemEstourado = numeroFinito(grupo.saldo_livre) >= 0 &&
+      linhas.some((linha) => linha.id !== 'tarifa-bancaria' && linha.saldo_livre < 0);
     const detalhes = rubricas.filter((r) => r.grupo_code === grupo.grupo_code)
       .map((r) => ({ rubrica: r, detalhe: execucao.get(r.rubrica_code) }))
       .filter(({ detalhe }) => detalhe?.itens.size);
     const conferidos = detalhes.filter(({ rubrica, detalhe }) => execucaoConferida(detalhe, rubrica));
     const semItem = conferidos.filter(({ detalhe }) => detalhe.temSemItem);
     const foraDaListaCentavos = conferidos.reduce((soma, { rubrica, detalhe }) => {
-      const exibido = itens.filter((item) => item.codigo === rubrica.rubrica_code)
+      const linhasDoCodigo = itens.filter((item) => item.codigo === rubrica.rubrica_code);
+      if (linhasDoCodigo.some((item) => item.codigoInteiro)) return soma;
+      const exibido = linhasDoCodigo
         .reduce((total, item) => total + Math.round((numeroFinito(item.realizado) ?? 0) * 100), 0);
       return soma + detalhe.realizadoVinculadoCentavos - exibido;
     }, 0);
@@ -1914,11 +1878,17 @@ export function Projeto({
           <Esqueleto variante="linha" linhas={2} rotulo="Carregando subrubricas do plano" />
         ) : (
           <>
+            {semItem.length > 0 && (
+              <p class="projeto__nota-discreta">
+                Realizado sem item atribuído: {dinheiro(semItem.reduce((soma, { detalhe }) => soma + detalhe.realizadoSemItem, 0), { centavos: true })}.
+                {' O livre por item considera os lançamentos vinculados e pode mudar após a classificação.'}
+              </p>
+            )}
             {itens.length > 0 && (
               <Tabela
                 className="projeto__tabela-subrubricas"
                 colunas={colunasSubrubricas}
-                dados={itens}
+                dados={linhas}
                 legenda={`Subrubricas de ${grupo.grupo_name}`}
               />
             )}
@@ -1929,14 +1899,18 @@ export function Projeto({
                 {noDeOrigemDoGrupo(grupo) ? 'Esta rubrica não tem subrubricas com valor previsto.' : 'Detalhamento do plano indisponível.'}
               </p>
             )}
-            {hasBalancete && itens.some((item) =>
-              numeroFinito(item.realizado) === null || numeroFinito(item.saldo_livre) === null
-            ) && (
+            {hasBalancete && (linhas.some((item) => item.motivoLivre) ||
+              itens.some((item) => numeroFinito(item.realizado) === null)) && (
               <p class="projeto__nota-discreta">O traço indica valores indisponíveis por item.</p>
             )}
-            {semItem.length > 0 && (
+            {temItemEstourado && (
               <p class="projeto__nota-discreta">
-                Realizado sem item atribuído: {dinheiro(semItem.reduce((soma, { detalhe }) => soma + detalhe.realizadoSemItem, 0), { centavos: true })}.
+                Há item estourado. O limite de gasto é o livre da rubrica: {dinheiro(grupo.saldo_livre, { centavos: true })}.
+              </p>
+            )}
+            {tarifaGrupo !== 0 && !tarifaDestacada && (
+              <p class="projeto__nota-discreta">
+                Tarifas da FUNAPE: {dinheiro(tarifaGrupo, { centavos: true })}, já descontadas do total da rubrica.
               </p>
             )}
             {foraDaListaCentavos !== 0 && (
@@ -1974,7 +1948,7 @@ export function Projeto({
       chave: metrica.chave,
       titulo: `${metrica.rotulo} (R$)`,
       alinhamento: 'direita',
-      render: (grupo) => valorRubrica(grupo, metrica, hasBalancete),
+      render: (grupo) => valorRubrica(grupo, metrica, hasBalancete, metrica.chave === 'saldo_livre'),
     })),
     {
       chave: 'cabe_ate',
